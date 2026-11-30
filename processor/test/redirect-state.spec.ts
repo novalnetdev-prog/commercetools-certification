@@ -3,6 +3,9 @@ import { trustedMerchantReturnUrl, storeRedirectState, loadRedirectState, mercha
 import * as Context from "../src/libs/fastify/context/context";
 import { createHash } from "node:crypto";
 import customObjectService from "../src/services/ct-custom-object.service";
+import { log } from "../src/libs/logger";
+
+jest.mock("../src/libs/logger", () => ({ log: { info: jest.fn(), error: jest.fn(), warn: jest.fn(), debug: jest.fn() } }));
 
 const original = { ...config };
 afterEach(() => {
@@ -43,4 +46,57 @@ test("redirect state uses session first and supports configured fallback, expiry
   const withStaleOrderId = { ...saved, merchantReturnUrl: "https://selected.example/return?orderId=old" };
   expect(new URL(merchantRedirect(withStaleOrderId, {})).searchParams.has("orderId")).toBe(false);
   await expect(storeRedirectState(key, "payment", "https://selected.example", "en", {})).rejects.toThrow("missing transaction secret");
+});
+
+test("redirect diagnostics show URL source and linked order without exposing secret URL values", () => {
+  const info = log.info as jest.Mock;
+  info.mockClear();
+  const sessionUrl = jest.spyOn(Context, "getMerchantReturnUrlFromContext")
+    .mockReturnValue("https://merchant.example/de/checkout/?token=private-query#private-fragment");
+  config.merchantReturnUrl = "https://merchant.example/en/checkout/";
+  const target = trustedMerchantReturnUrl();
+  expect(info).toHaveBeenLastCalledWith("[REDIRECT_DEBUG] Merchant return URL selected", {
+    source: "checkout-session",
+    destinationOrigin: "https://merchant.example",
+    destinationPath: "/de/checkout/",
+  });
+  const state = {
+    merchantReturnUrl: target,
+    paymentId: "test-payment",
+    pspReference: "test-reference",
+    lang: "de",
+    secretHash: "private-secret-hash",
+    expiresAt: Date.now() + 60000,
+  };
+  const returned = merchantRedirect(state, { orderId: "test-order" });
+  expect(new URL(returned).searchParams.get("orderId")).toBe("test-order");
+  expect(info).toHaveBeenLastCalledWith("[REDIRECT_DEBUG] Browser return prepared", {
+    outcome: "success",
+    locale: "de",
+    paymentReference: "test-payment",
+    hasOrderId: true,
+    hasPaymentError: false,
+    destinationOrigin: "https://merchant.example",
+    destinationPath: "/de/checkout/",
+  });
+  expect(new URL(merchantRedirect(state, { failed: true })).searchParams.has("orderId")).toBe(false);
+  expect(info).toHaveBeenLastCalledWith("[REDIRECT_DEBUG] Browser return prepared", expect.objectContaining({
+    outcome: "failure",
+    hasOrderId: false,
+    hasPaymentError: true,
+  }));
+  sessionUrl.mockReturnValue(undefined);
+  expect(trustedMerchantReturnUrl()).toBe(config.merchantReturnUrl);
+  expect(info).toHaveBeenLastCalledWith("[REDIRECT_DEBUG] Merchant return URL selected", expect.objectContaining({
+    source: "connector-configuration",
+  }));
+  sessionUrl.mockReturnValue("https://merchant.example/payment/private-path");
+  trustedMerchantReturnUrl();
+  expect(info).toHaveBeenLastCalledWith("[REDIRECT_DEBUG] Merchant return URL selected", expect.objectContaining({
+    destinationPath: "[custom path]",
+  }));
+  const logs = JSON.stringify(info.mock.calls);
+  for (const value of ["private-query", "private-fragment", "private-secret-hash", "private-path", "test-order"]) {
+    expect(logs).not.toContain(value);
+  }
 });
