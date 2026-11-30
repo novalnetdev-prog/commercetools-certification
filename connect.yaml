@@ -286,7 +286,7 @@ deployAs:
           default: "0"
         - key: MERCHANT_RETURN_URL
           description: Merchant return URL
-          required: false
+          required: true
       securedConfiguration:
         - key: NOVALNET_PAYMENT_ACCESS_KEY
           description: Your secret key used to encrypt the data to avoid user manipulation and fraud. Get your Payment access key from the Novalnet Admin Portal Projects > Choose your project > API credentials > Payment access key
