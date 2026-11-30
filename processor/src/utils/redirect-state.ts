@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { getConfig } from "../config/config";
 import { getMerchantReturnUrlFromContext } from "../libs/fastify/context/context";
 import customObjectService from "../services/ct-custom-object.service";
+import { log } from "../libs/logger";
 
 const container = "nn-redirect-state";
 const statePattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -16,10 +17,24 @@ export type RedirectState = {
   expiresAt: number;
 };
 
+function redirectDebugTarget(url: URL) {
+  return {
+    destinationOrigin: url.origin,
+    destinationPath: /^\/(?:[a-z]{2}(?:[-_][a-z]{2})?\/)?(?:checkout|thank-you|checkout-return|checkout-callback|checkout\/(?:return|callback))\/?$/i.test(url.pathname)
+      ? url.pathname : "[custom path]",
+  };
+}
+
 export function trustedMerchantReturnUrl(): string {
-  const configured = getMerchantReturnUrlFromContext()?.trim() || getConfig().merchantReturnUrl.trim();
+  const sessionUrl = getMerchantReturnUrlFromContext()?.trim();
+  const configured = sessionUrl || getConfig().merchantReturnUrl.trim();
   if (!configured) throw new Error("Merchant return URL is not configured");
-  return validateReturnUrl(configured).href;
+  const url = validateReturnUrl(configured);
+  log.info("[REDIRECT_DEBUG] Merchant return URL selected", {
+    source: sessionUrl ? "checkout-session" : "connector-configuration",
+    ...redirectDebugTarget(url),
+  });
+  return url.href;
 }
 
 function validateReturnUrl(value: string): URL {
@@ -85,5 +100,13 @@ export function merchantRedirect(state: RedirectState, result: { orderId?: strin
     if (result.orderId) url.searchParams.set("orderId", result.orderId);
     else url.searchParams.delete("orderId");
   }
+  log.info("[REDIRECT_DEBUG] Browser return prepared", {
+    outcome: result.failed ? "failure" : "success",
+    locale: state.lang,
+    paymentReference: state.paymentId,
+    hasOrderId: url.searchParams.has("orderId"),
+    hasPaymentError: url.searchParams.has("novalnetPaymentError"),
+    ...redirectDebugTarget(url),
+  });
   return url.href;
 }
