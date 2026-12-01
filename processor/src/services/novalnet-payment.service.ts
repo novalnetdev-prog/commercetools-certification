@@ -40,6 +40,7 @@ import { projectApiRoot } from "../utils/ct-client";
 import { webhookCallerIp } from "../utils/webhook-ip";
 import { redirectFailureResponse } from "../utils/redirect-failure";
 import customObjectService from "./ct-custom-object.service";
+import { getOrderByOrderNumber } from "./order.service";
 import { getPaymentMethodName, getPaymentMethodNames, normalizeLocale, SupportedLocale, t } from "../i18n";
 import { PaymentUpdateAction } from "@commercetools/platform-sdk";
 import JSONbig from "json-bigint";
@@ -899,7 +900,10 @@ export class NovalnetPaymentService extends AbstractPaymentService {
           request.data.paymentMethod.type,
       });
 		
-      await storeRedirectState(pspReference, ctPayment.id, merchantReturnUrl, lang, parsedResponse.transaction, orderNumber);
+      const redirectState = await storeRedirectState(pspReference, ctPayment.id, merchantReturnUrl, lang, parsedResponse.transaction, orderNumber);
+      if (redirectState.checkoutRecoveryUrl && parsedResponse.result.status === "SUCCESS") {
+        await this.markConfirmationPaymentPending(ctPayment.id, pspReference);
+      }
       const redirectUrl = parsedResponse?.result?.redirect_url;
 		
       return {
@@ -1269,17 +1273,17 @@ export class NovalnetPaymentService extends AbstractPaymentService {
           authorization.amount?.currencyCode === total.currencyCode,
         );
       };
+      if (futureOrderNumber) {
+        const order = await getOrderByOrderNumber(futureOrderNumber);
+        if (belongsToPayment(order)) {
+          log.info("[REDIRECT_DEBUG] Confirmation order resolved", { paymentId, source: "session-order-number" });
+          return order.id;
+        }
+      }
       const order = await this.getOrderByPaymentId(paymentId);
       if (belongsToPayment(order)) {
         log.info("[REDIRECT_DEBUG] Confirmation order resolved", { paymentId, source: "payment-link" });
         return order!.id;
-      }
-      if (futureOrderNumber) {
-        const response = await projectApiRoot.orders().withOrderNumber({ orderNumber: futureOrderNumber }).get().execute();
-        if (belongsToPayment(response.body)) {
-          log.info("[REDIRECT_DEBUG] Confirmation order resolved", { paymentId, source: "session-order-number" });
-          return response.body.id;
-        }
       }
     } catch {
       log.warn("Redirect confirmation order lookup unavailable", { paymentId });
@@ -3746,7 +3750,10 @@ private async getModificationFlags(paymentId: string, eventType: string, status?
     if (typeof redirectUrl !== "string" || !redirectUrl) {
       throw new Error("Payment initialization failed - missing redirect URL");
     }
-    await storeRedirectState(pspReference, ctPaymentId, merchantReturnUrl, locale, parsedResponse.transaction, orderNumber);
+    const redirectState = await storeRedirectState(pspReference, ctPaymentId, merchantReturnUrl, locale, parsedResponse.transaction, orderNumber);
+    if (redirectState.checkoutRecoveryUrl) {
+      await this.markConfirmationPaymentPending(ctPaymentId, pspReference);
+    }
 
     return {
       paymentReference:
@@ -3767,6 +3774,31 @@ private async getModificationFlags(paymentId: string, eventType: string, status?
     failureUrl.searchParams.set("state", pspReference);
     return { returnUrl: successUrl.href, errorReturnUrl: failureUrl.href };
   }
+
+private async markConfirmationPaymentPending(paymentId: string, pspReference: string): Promise<void> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const raw = await this.ctPaymentService.getPayment({ id: paymentId });
+      const payment = (raw as any)?.body ?? raw;
+      const authorization = payment.transactions?.find((tx: any) =>
+        tx.type === "Authorization" && tx.interactionId === pspReference);
+      if (authorization?.state !== "Initial") return;
+      await projectApiRoot.payments().withId({ ID: paymentId }).post({
+        body: {
+          version: payment.version,
+          actions: [{ action: "changeTransactionState", transactionId: authorization.id, state: "Pending" }],
+        },
+      }).execute();
+      log.info("[REDIRECT_DEBUG] Confirmation authorization pending", { paymentId });
+      return;
+    } catch (error) {
+      const statusCode = (error as { statusCode?: number })?.statusCode;
+      if (statusCode === 409 && attempt === 0) continue;
+      log.warn("Confirmation authorization pending update unavailable", { paymentId, statusCode });
+      return;
+    }
+  }
+}
 
 private async createInitialPaymentTransaction({
   paymentId,
