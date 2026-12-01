@@ -76,7 +76,7 @@ export async function storeRedirectState(
   pspReference: string, paymentId: string, merchantReturnUrl: string, lang: string,
   transaction: { txn_secret?: unknown; tid?: unknown },
   futureOrderNumber?: string,
-): Promise<void> {
+): Promise<RedirectState> {
   if (!statePattern.test(pspReference) || typeof transaction?.txn_secret !== "string" || !transaction.txn_secret) {
     throw new Error("Payment initialization failed - missing transaction secret");
   }
@@ -92,6 +92,7 @@ export async function storeRedirectState(
     expiresAt: Date.now() + 24 * 60 * 60 * 1000,
   };
   await customObjectService.upsert(container, pspReference, value);
+  return value;
 }
 
 export async function loadRedirectState(state: unknown): Promise<RedirectState | null> {
