@@ -12,7 +12,12 @@ export async function getOrderByOrderNumber(
       .execute();
     return response.body;
   } catch (error) {
-    log.error("Error fetching order by order number", { orderNumber, error });
+    const statusCode = (error as { statusCode?: number })?.statusCode;
+    if (statusCode === 404) {
+      log.info("[REDIRECT_DEBUG] Session order number not found");
+    } else {
+      log.warn("Order number lookup failed", { statusCode });
+    }
     return null;
   }
 }
