@@ -66,7 +66,8 @@
   "overrides": {
     "path-to-regexp": "3.3.0",
     "lodash": "4.18.1",
-    "cross-spawn": "7.1.0"
+    "cross-spawn": "7.1.0",
+    "ws": "8.23.0"
   },
   "engines": {
     "node": "^24.22.1"
